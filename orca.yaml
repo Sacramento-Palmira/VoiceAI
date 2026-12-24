@@ -1,0 +1,60 @@
+# В Windows Orca запускает cmd, в Linux и WSL — Bash.
+# Для cmd строки с двоеточием служат метками. Bash пропускает блок до END_WINDOWS.
+# ORCA_PROJECT_NAME необязательна. По умолчанию используется имя основной папки.
+scripts:
+  # Получает имя проекта из переменной ORCA_PROJECT_NAME, если она отсутствует, определяет его из ORCA_ROOT_PATH
+  # Создает или обновляет .gitignore
+  # Добавляет исключение /.orca/worktrees/ без дублирования
+  # Вывод статуса Git.
+  # Важный момент для Windows: По умолчанию хуки выполняются через CMD, даже если в качестве терминала выбран PowerShell. Поэтому PowerShell необходимо вызывать явно.
+  setup: |
+    : <<'END_WINDOWS'
+    rem Windows
+    powershell.exe -NoProfile -NonInteractive -Command ^
+      "$ErrorActionPreference = 'Stop';" ^
+      "$root = Get-Item -LiteralPath $env:ORCA_ROOT_PATH -Force;" ^
+      "$name = $env:ORCA_PROJECT_NAME;" ^
+      "if ([string]::IsNullOrWhiteSpace($name)) { $name = $root.Name };" ^
+      "Write-Host ('[Orca] ' + $name + ' (Windows)');" ^
+      "$path = Join-Path $root.FullName '.gitignore';" ^
+      "$text = if ([IO.File]::Exists($path)) { [IO.File]::ReadAllText($path) } else { '' };" ^
+      "if ($text -cnotmatch '(?m)^/?\.orca/worktrees/? *\r?$') {" ^
+      "  $nl = if ($text -match '\r?\n') { $Matches[0] } else { [Environment]::NewLine };" ^
+      "  $prefix = if ($text -match '[^\n]\z') { $nl } else { '' };" ^
+      "  [IO.File]::AppendAllText($path, $prefix + '/.orca/worktrees/' + $nl);" ^
+      "}"
+    goto :orca_setup_common
+    END_WINDOWS
+
+    # Linux / WSL
+    if [[ $OSTYPE != linux* ]]; then
+      echo "Unsupported platform: $OSTYPE" >&2
+      exit 1
+    fi
+
+    root=${ORCA_ROOT_PATH:?ORCA_ROOT_PATH is required}
+    name=${ORCA_PROJECT_NAME:-}
+    if [[ -z ${name//[[:space:]]/} ]]; then
+      name=$(basename -- "$root")
+    fi
+    printf '[Orca] %s (Linux)\n' "$name"
+
+    add_worktree_ignore() {
+      local file=$1 nl=$'\n' prefix=''
+      if [[ -s $file ]]; then
+        if grep -Eq $'^(\xef\xbb\xbf)?/?[.]orca/worktrees/? *\r?$' -- "$file"; then
+          return 0
+        else
+          [[ $? == 1 ]] || return 1
+        fi
+        if [[ $(head -n 1 -- "$file") == *$'\r' ]]; then nl=$'\r\n'; fi
+        if [[ -n $(tail -c 1 -- "$file") ]]; then prefix=$nl; fi
+      fi
+      printf '%s/.orca/worktrees/%s' "$prefix" "$nl" >> "$file"
+    }
+    add_worktree_ignore "$root/.gitignore"
+
+    : orca_setup_common
+    git status --short --branch
+
+setupAgentStartupPolicy: wait-for-setup
